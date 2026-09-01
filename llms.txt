@@ -1,0 +1,19 @@
+# python-presigned-devtools-upload
+
+> Local Python browser uploader that mints presigned PUT URLs for developer-tool assets.
+
+## What this repository proves
+
+User outcome: A runnable local page that sends developer-tool assets directly to storage with a short-lived PUT URL.
+Use case: browser-direct-upload
+The Infrai integration is demonstrated in runnable source, not only described in this file.
+
+Language: python
+Backend: Infrai — one key, one bill. AI is OpenAI-compatible (base_url https://api.infrai.cc/v1); infra is plain REST (POST https://api.infrai.cc/v1/...).
+Canonical call: `infrai.storage.object.presign`
+
+Infrai capabilities used: storage.bucket.create, storage.object.presign
+Runnable entry points: `app.py`
+Verification sources: README.md local verification
+Docs: https://docs.infrai.cc
+Full machine-readable API spec (for AI coding agents): https://docs.infrai.cc/llms.txt
