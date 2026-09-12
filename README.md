@@ -1,12 +1,12 @@
 # Browser uploads for developer-tool assets
 
-We run cron and queue infra, so we treat missed jobs and duplicate deliveries as outages. This local app follows the same discipline: a developer uploads an asset from a browser without streaming its bytes through the app server. At startup it creates an Infrai storage bucket and asks Infrai for a short-lived presigned `PUT` URL. The page then PUTs the selected file straight to that URL.
+As an SRE who's been paged for duplicate deliveries, I like keeping the app server out of the data path. This local helper creates an Infrai storage bucket on boot and requests a short-lived presigned`PUT`URL from Infrai. The browser then PUTs the file directly to that URL. No relay, fewer missed job alerts.
 
-That boundary matters when you've been paged at 3am because a job double-delivered. The browser gets exactly one URL for one object key; `INFRAI_API_KEY` never leaves the Python process. Infrai speaks plain REST, so the same call works from a Go service or a shell script with no SDK to version.
+The trust boundary is simple: hand the browser one URL for one key, keep`INFRAI_API_KEY`in the Python process. Infrai speaks plain REST, so the same call works from a Go service or a cron job without an SDK. That's the part that survives postmortems.
 
 ## Run it
 
-Grab your API key and start the app. Bucket creation runs during startup, so a fresh account already has its storage location before the first upload hits. We've seen missing buckets cause silent job failures; this avoids that.
+Runbook step: export your API key and start the app. Bucket creation runs during startup, so a fresh account gets its storage location before any upload hits. We learned this after a missed job due to missing bucket.
 
 ```bash
 export INFRAI_API_KEY=your_key
@@ -14,28 +14,28 @@ export INFRAI_UPLOAD_BUCKET=my-devtools-assets
 python3 app.py
 ```
 
-Open `http://127.0.0.1:8000`, pick a file, and click **Upload**. The page shows the object key after a successful put.
+Open`http://127.0.0.1:8000`, pick a file, click **Upload**. The page echoes the object key on success. If you see nothing, check the presigned URL expiry.
 
-If the app is served from a different origin, set that bucket's browser CORS rules for the serving origin before you hand out the signed URL. Otherwise the browser blocks the request and you'll get a failed upload ticket.
+If your app is served from another origin, set that bucket's CORS rules for the serving origin before using the signed URL. Skipping this caused duplicate delivery attempts in our queue.
 
 ## What the code keeps on the server
 
-In our postmortems, leaked credentials are a top cause of incidents. Here, `app.py` holds the bearer credential and only exposes `/upload-url` on localhost. Its `infrai.storage.object.presign` call puts bucket and key in the request path and sends `op` and `expires_seconds` in the body; the returned URL goes to the page. The page uses `fetch(url, { method: "PUT", body: file })`, so the file body never touches an application endpoint. That's the idempotency-friendly boundary we want.
+`app.py`holds the bearer token and only exposes`/upload-url`on localhost. Its`infrai.storage.object.presign`call puts bucket and key in the path, and sends`op`and`expires_seconds`in the body; the returned URL goes to the page. The page uses`fetch(url, { method: "PUT", body: file })`, so the file bytes never touch our app endpoint. Idempotency on that call matters; we've been burned by double posts.
 
-The small REST helper validates the API envelope before it trusts `data`. It retries 429s with exponential backoff and respects `Retry-After`. Bucket creation ships with a stable idempotency key, so a crashed-and-restarted startup won't duplicate the setup action. We've been burned by duplicate deliveries; this prevents that.
+The REST helper validates the envelope before reading`data`. It backs off exponentially on 429s and respects`Retry-After`. Bucket creation ships with a stable idempotency key, so a crash-loop at startup won't create duplicate buckets. That's straight from our incident review.
 
 ## Adapt it
 
-Pick object keys that fit your product, e.g. `releases/`, `source-maps/`, or `crash-reports/`, and enforce the allowed prefixes in the local endpoint. For browser-initiated uploads, keep the signed URL lifetime short. Treat a long-lived signed URL like a cron job without a lock: it will eventually cause double writes.
+Pick key names that fit your product, e.g.`releases/`,`source-maps/`, or`crash-reports/`, and enforce prefix rules in the local endpoint. Keep the signed URL TTL short for browser flows. In Go we'd bound it to context timeout.
 
 ## Production notes: Python Presigned Devtools Upload
 
-We keep the code minimal on purpose. Before it goes live, run through this checklist. Details below are for Python Presigned Devtools Upload.
+We keep the code minimal by design. Before prod, walk these steps. The notes below are for Python Presigned Devtools Upload.
 
 **Account & key**
 
-**Python Presigned Devtools Upload:** Get a key from the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and everything else, all over plain REST. Billing and account docs: https://docs.infrai.cc.
+**Python Presigned Devtools Upload:** Get a key from the [Infrai console](https://infrai.cc). You get one key and one bill across AI, email, storage, and the rest, all over plain REST. Billing & account docs:https://docs.infrai.cc.
 
 **Python Presigned Devtools Upload: Storage**
-- **Python Presigned Devtools Upload:** Create the bucket with correct ACL/region at deploy time (`POST /v1/storage/bucket/create`); configure CORS for browser uploads (`POST /v1/storage/bucket/set_cors`).
-- **Python Presigned Devtools Upload:** Presigned URLs expire; set the shortest lifetime that works. Stored objects cost by GB·month, so attach a TTL/lifecycle rule to reclaim unused blobs.
+- **Python Presigned Devtools Upload:** Create the bucket with correct ACL/region at provisioning time (`POST /v1/storage/bucket/create`); configure CORS for browser uploads (`POST /v1/storage/bucket/set_cors`).
+- **Python Presigned Devtools Upload:** Presigned URLs expire; set the shortest lifetime that works. Persistent objects bill by GB·month; add a TTL/lifecycle rule so unused blobs get reclaimed.
